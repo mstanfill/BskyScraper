@@ -1,0 +1,19 @@
+# credentials — never commit these
+.env
+*.env
+
+# output files
+*.csv
+*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
