@@ -11,6 +11,7 @@ Three collection modes
 ----------------------
 - search_posts   : full-text search with sorting and pagination
 - search_day     : every post matching a search on one calendar day
+- search_range   : every matching post over many days, saved day by day (resumable)
 - get_replies    : flatten all replies to a given post up to a chosen depth
 - get_quotes     : collect every post that quote-embeds a given post
 
@@ -23,6 +24,9 @@ Usage examples
 
     # Every matching post on one day (UTC, or pass --tz)
     python bluesky_scraper.py search "fan studies" --day 2024-03-15 --out 2024-03-15.csv
+
+    # Every matching post over many days; one file per day in --out-dir, resumable
+    python bluesky_scraper.py search "fan studies" --start 2024-03-01 --end 2024-04-30 --out-dir fs_days --out fs_all.csv
 
     # Replies
     python bluesky_scraper.py replies "https://bsky.app/profile/handle.bsky.social/post/ABC123" --depth 3 --out replies.csv
@@ -55,6 +59,8 @@ SESSION_PDS = "https://bsky.social"  # overridden to user's actual PDS after log
 SESSION = requests.Session()
 SESSION.headers.update({"Accept": "application/json"})
 AUTHED = False
+REFRESH_JWT = ""      # used to renew the login during long runs
+REQUEST_DELAY = 0.0   # seconds to wait before each request (search_range sets this)
 
 
 # ── authentication ────────────────────────────────────────────────────────────
@@ -64,7 +70,7 @@ def authenticate(handle: str, app_password: str) -> None:
     Authenticate with Bluesky and set the session Authorization header.
     Updates SESSION_PDS to the user's actual PDS endpoint.
     """
-    global SESSION_PDS, AUTHED
+    global SESSION_PDS, AUTHED, REFRESH_JWT
 
     resp = requests.post(
         "https://bsky.social/xrpc/com.atproto.server.createSession",
@@ -82,6 +88,7 @@ def authenticate(handle: str, app_password: str) -> None:
     if token:
         SESSION.headers["Authorization"] = f"Bearer {token}"
         SESSION_PDS = pds_url.rstrip("/")
+        REFRESH_JWT = data.get("refreshJwt", "")
         AUTHED = True
         print(f"✓ Authenticated as {handle}")
         print(f"  Routing authenticated requests via: {SESSION_PDS}")
@@ -91,38 +98,99 @@ def authenticate(handle: str, app_password: str) -> None:
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def _get(endpoint: str, params: dict, retries: int = 3, force_public: bool = False) -> dict:
+def _refresh_session() -> None:
+    """
+    Swap the refresh token for a new access token. Access tokens only last a
+    couple of hours, so long collections need this; it avoids logging in again
+    (logins are rate-limited much more strictly than searches).
+    """
+    global REFRESH_JWT
+    if not REFRESH_JWT:
+        raise PermissionError("Bluesky login expired and no refresh token is available — log in again.")
+    r = requests.post(
+        f"{SESSION_PDS}/xrpc/com.atproto.server.refreshSession",
+        headers={"Authorization": f"Bearer {REFRESH_JWT}"},
+        timeout=15,
+    )
+    if r.status_code != 200:
+        raise PermissionError(f"Could not renew the Bluesky login ({r.status_code}): {r.text[:200]}")
+    data = r.json()
+    SESSION.headers["Authorization"] = f"Bearer {data['accessJwt']}"
+    REFRESH_JWT = data.get("refreshJwt", REFRESH_JWT)
+    print("  ↻ Renewed Bluesky login")
+
+
+def _token_expired(r: requests.Response) -> bool:
+    """True if the response says the access token has expired or is invalid."""
+    if r.status_code == 401:
+        return True
+    if r.status_code == 400:
+        try:
+            return r.json().get("error") in ("ExpiredToken", "InvalidToken")
+        except ValueError:
+            return False
+    return False
+
+
+def _rate_limit_wait(r: requests.Response) -> float:
+    """Seconds to wait after a 429, from Retry-After or Bluesky's ratelimit-reset header."""
+    if r.headers.get("Retry-After", "").isdigit():
+        return max(1, int(r.headers["Retry-After"]))
+    reset = r.headers.get("ratelimit-reset", "")
+    if reset.isdigit():
+        return min(max(1, int(reset) - time.time() + 1), 900)
+    return 30
+
+
+def _get(endpoint: str, params: dict, retries: int = 5, force_public: bool = False) -> dict:
     """
     GET from the AT Protocol.
     - Unauthenticated endpoints always use PUBLIC_PDS.
     - Authenticated app.bsky.* calls route through the user's PDS so it can
       proxy them to the AppView with a valid service JWT.
+    - Waits out rate limits (429) for as long as the server asks, renews an
+      expired login once, and retries network errors and 5xx responses with
+      exponential backoff. Waits REQUEST_DELAY seconds before every request.
     """
     if AUTHED and not force_public and endpoint.startswith("app.bsky."):
         base = SESSION_PDS
     else:
         base = PUBLIC_PDS
     url = f"{base}/xrpc/{endpoint}"
-    for attempt in range(retries):
+    failures, refreshed = 0, False
+    while True:
+        if REQUEST_DELAY:
+            time.sleep(REQUEST_DELAY)
         try:
-            r = SESSION.get(url, params=params, timeout=15)
-            if r.status_code == 429:
-                wait = int(r.headers.get("Retry-After", 5))
-                print(f"  Rate limited — waiting {wait}s…")
-                time.sleep(wait)
-                continue
-            if r.status_code in (401, 403):
-                raise PermissionError(
-                    f"{r.status_code} on {endpoint}. "
-                    "Set BSKY_HANDLE and BSKY_APP_PASSWORD (or use --handle / --password)."
-                )
-            r.raise_for_status()
-            return r.json()
+            r = SESSION.get(url, params=params, timeout=30)
         except requests.RequestException:
-            if attempt == retries - 1:
+            failures += 1
+            if failures >= retries:
                 raise
-            time.sleep(2 ** attempt)
-    return {}
+            time.sleep(2 ** failures)
+            continue
+        if r.status_code == 429:
+            wait = _rate_limit_wait(r)
+            print(f"  Rate limited — waiting {wait:.0f}s…")
+            time.sleep(wait)
+            continue
+        if AUTHED and not refreshed and _token_expired(r):
+            _refresh_session()
+            refreshed = True
+            continue
+        if r.status_code in (401, 403):
+            raise PermissionError(
+                f"{r.status_code} on {endpoint}. "
+                "Set BSKY_HANDLE and BSKY_APP_PASSWORD (or use --handle / --password)."
+            )
+        if r.status_code >= 500:
+            failures += 1
+            if failures >= retries:
+                r.raise_for_status()
+            time.sleep(2 ** failures)
+            continue
+        r.raise_for_status()
+        return r.json()
 
 
 def resolve_handle(handle: str) -> str:
@@ -319,6 +387,120 @@ def search_day(
     return pd.DataFrame([_normalise_post(p) for p in collected])
 
 
+COLUMNS = [
+    "uri", "cid", "web_url", "author_did", "author_handle", "author_display_name",
+    "text", "created_at", "indexed_at", "like_count", "repost_count",
+    "reply_count", "quote_count", "langs",
+]
+_COUNT_COLUMNS = ["like_count", "repost_count", "reply_count", "quote_count"]
+
+
+def _read_day_file(path: str) -> pd.DataFrame:
+    """Read a saved day file back with the same column types search_day produces."""
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    for col in _COUNT_COLUMNS:
+        if col in df:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+    return df
+
+
+def search_range(
+    query: str,
+    start: str,
+    end: str,
+    out_dir: str,
+    tz: str = "UTC",
+    lang: Optional[str] = None,
+    author: Optional[str] = None,
+    delay: float = 0.2,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """
+    Collect every post matching `query` from `start` to `end` (both inclusive),
+    one day at a time, saving each day to `out_dir/YYYY-MM-DD.csv`.
+
+    Built for long runs (weeks, hundreds of thousands of posts):
+    - Resumable: days that already have a file are skipped, so after a crash
+      or interruption, run the same call again to carry on.
+    - Each day file is written only once that day is complete.
+    - An expired login is renewed automatically; rate limits are waited out.
+    - `delay` seconds are added before every request to stay well under limits.
+
+    The query and filters are recorded in `out_dir/_search.json`; reusing the
+    folder for a different search raises an error rather than mixing results.
+
+    Returns all days combined (duplicates removed) and prints a per-day summary.
+    """
+    global REQUEST_DELAY
+    days = [d.strftime("%Y-%m-%d") for d in pd.date_range(start, end, freq="D")]
+    if not days:
+        raise ValueError(f"end ({end}) is before start ({start}).")
+
+    os.makedirs(out_dir, exist_ok=True)
+    settings = {"query": query, "tz": tz, "lang": lang, "author": author}
+    settings_path = os.path.join(out_dir, "_search.json")
+    if os.path.exists(settings_path):
+        with open(settings_path) as f:
+            saved = json.load(f)
+        if saved != settings:
+            raise ValueError(
+                f"{out_dir} holds results for a different search:\n  {saved}\n"
+                f"Use a new folder for:\n  {settings}"
+            )
+    else:
+        with open(settings_path, "w") as f:
+            json.dump(settings, f, indent=2)
+
+    counts = {}
+    previous_delay, REQUEST_DELAY = REQUEST_DELAY, delay
+    started = time.time()
+    try:
+        for i, day in enumerate(days, 1):
+            path = os.path.join(out_dir, f"{day}.csv")
+            if os.path.exists(path):
+                counts[day] = len(_read_day_file(path))
+                if verbose:
+                    print(f"[{i}/{len(days)}] {day}: already saved ({counts[day]} posts), skipping")
+                continue
+            for attempt in range(3):
+                try:
+                    df = search_day(query, day, tz=tz, lang=lang, author=author, verbose=False)
+                    break
+                except requests.RequestException as e:
+                    if attempt == 2:
+                        raise
+                    print(f"  ⚠ {day} failed ({e}); retrying the day in 60s…")
+                    time.sleep(60)
+            df = df.reindex(columns=COLUMNS)
+            df.to_csv(path + ".part", index=False)
+            os.replace(path + ".part", path)
+            counts[day] = len(df)
+            if verbose:
+                mins = (time.time() - started) / 60
+                print(f"[{i}/{len(days)}] {day}: {len(df)} posts  ({sum(counts.values())} total, {mins:.0f} min)")
+    except BaseException:
+        print(f"\n✗ Stopped while collecting {day}. Completed days are saved in {out_dir}/ — "
+              "run the same search again to resume.")
+        raise
+    finally:
+        REQUEST_DELAY = previous_delay
+
+    frames = [_read_day_file(os.path.join(out_dir, f"{d}.csv")) for d in days]
+    combined = pd.concat(frames, ignore_index=True).drop_duplicates("uri", ignore_index=True)
+
+    if verbose:
+        per_day = pd.Series(counts)
+        median = per_day.median()
+        print(f"\n✓ {len(combined)} posts over {len(days)} days "
+              f"(per day: min {per_day.min()}, median {median:.0f}, max {per_day.max()})")
+        low = per_day[per_day < 0.1 * median] if median else per_day.iloc[0:0]
+        if len(low):
+            print("  Days with under 10% of the median — worth checking:")
+            for d, n in low.items():
+                print(f"    {d}: {n} posts")
+    return combined
+
+
 def get_replies(post: str, depth: int = 3, verbose: bool = True) -> pd.DataFrame:
     """
     Fetch replies to a post (and replies-to-replies up to `depth` levels).
@@ -403,8 +585,16 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--day",    default=None,
                    help="Collect every matching post on this day (YYYY-MM-DD); "
                         "ignores --limit, --sort, --since and --until")
+    s.add_argument("--start",  default=None,
+                   help="First day (YYYY-MM-DD) of a multi-day collection; use with --end")
+    s.add_argument("--end",    default=None,
+                   help="Last day (YYYY-MM-DD, inclusive) of a multi-day collection")
+    s.add_argument("--out-dir", default=None,
+                   help="Folder for the per-day files of --start/--end (default: bluesky_<start>_<end>)")
+    s.add_argument("--delay",  type=float, default=0.2,
+                   help="Seconds to pause before each request in --start/--end runs (default 0.2)")
     s.add_argument("--tz",     default="UTC",
-                   help="Time zone defining the --day window, e.g. America/New_York (default UTC)")
+                   help="Time zone defining the --day / --start / --end days, e.g. America/New_York (default UTC)")
     s.add_argument("--lang",   default=None)
     s.add_argument("--author", default=None)
     s.add_argument("--out",    default="bluesky_search.csv")
@@ -432,7 +622,22 @@ def main() -> None:
     else:
         print("ℹ No credentials — replies and quotes will work; search will return 403.")
 
-    if args.mode == "search" and args.day:
+    if args.mode == "search" and (args.start or args.end):
+        if not (args.start and args.end):
+            raise SystemExit("--start and --end must be used together.")
+        if args.day or args.since or args.until:
+            raise SystemExit("--start/--end cannot be combined with --day, --since or --until.")
+        df = search_range(
+            query=args.query,
+            start=args.start,
+            end=args.end,
+            out_dir=args.out_dir or f"bluesky_{args.start}_{args.end}",
+            tz=args.tz,
+            lang=args.lang,
+            author=args.author,
+            delay=args.delay,
+        )
+    elif args.mode == "search" and args.day:
         if args.since or args.until:
             raise SystemExit("--day cannot be combined with --since / --until.")
         df = search_day(
