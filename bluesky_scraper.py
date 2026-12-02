@@ -10,6 +10,7 @@ account. Replies and quote-post collection remain unauthenticated. Use an App Pa
 Three collection modes
 ----------------------
 - search_posts   : full-text search with sorting and pagination
+- search_day     : every post matching a search on one calendar day
 - get_replies    : flatten all replies to a given post up to a chosen depth
 - get_quotes     : collect every post that quote-embeds a given post
 
@@ -19,6 +20,9 @@ Usage examples
 --------------
     # Search
     python bluesky_scraper.py search "fan studies" --limit 200 --sort latest --out results.csv
+
+    # Every matching post on one day (UTC, or pass --tz)
+    python bluesky_scraper.py search "fan studies" --day 2024-03-15 --out 2024-03-15.csv
 
     # Replies
     python bluesky_scraper.py replies "https://bsky.app/profile/handle.bsky.social/post/ABC123" --depth 3 --out replies.csv
@@ -215,6 +219,106 @@ def search_posts(
     return pd.DataFrame([_normalise_post(p) for p in collected[:limit]])
 
 
+def _iso_ms(ts: pd.Timestamp) -> str:
+    """Format a timestamp as UTC ISO-8601 with milliseconds, e.g. 2024-03-15T00:00:00.000Z."""
+    return ts.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _sort_time(post: dict) -> pd.Timestamp:
+    """
+    The timestamp Bluesky search sorts and filters on: the earlier of the
+    post's createdAt and indexedAt. Returns NaT if neither can be parsed.
+    """
+    record = post.get("record") or {}
+    times = [pd.to_datetime(t, utc=True, errors="coerce")
+             for t in (record.get("createdAt"), post.get("indexedAt")) if t]
+    times = [t for t in times if not pd.isna(t)]
+    return min(times) if times else pd.NaT
+
+
+def search_day(
+    query: str,
+    day: str,
+    tz: str = "UTC",
+    lang: Optional[str] = None,
+    author: Optional[str] = None,
+    chunk: int = 2000,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """
+    Collect every post matching `query` on one calendar day.
+
+    The search API stops paginating after a certain depth, so a single query
+    cannot return thousands of posts. This walks backwards through the day
+    instead: fetch up to `chunk` posts newest-first, then search again with
+    `until` set just past the oldest post received, until the start of the
+    day is reached. Duplicates are removed by URI.
+
+    Parameters
+    ----------
+    query  : Search string (same syntax as search_posts).
+    day    : The day to collect, 'YYYY-MM-DD'.
+    tz     : Time zone that defines the day's midnight-to-midnight window,
+             e.g. 'UTC' (default) or 'America/New_York'.
+    lang   : Filter by language code, e.g. 'en'.
+    author : Filter to a specific author handle or DID.
+    chunk  : Posts to page through before narrowing the window (default 2000).
+    """
+    start = pd.Timestamp(day).tz_localize(tz)
+    until = start + pd.DateOffset(days=1)
+    step = pd.Timedelta(milliseconds=1)
+    collected, seen = [], set()
+
+    if verbose:
+        print(f"  Collecting {query!r} from {_iso_ms(start)} to {_iso_ms(until)}")
+
+    while until > start:
+        window, cursor = [], None
+        while len(window) < chunk:
+            params = {"q": query, "sort": "latest", "limit": 100,
+                      "since": _iso_ms(start), "until": _iso_ms(until)}
+            if cursor: params["cursor"] = cursor
+            if lang:   params["lang"]   = lang
+            if author: params["author"] = author
+            try:
+                data = _get("app.bsky.feed.searchPosts", params)
+            except requests.HTTPError:
+                # Paging too deep can be refused; keep what this window has
+                # and continue from its oldest post.
+                if not window:
+                    raise
+                break
+            batch = data.get("posts", [])
+            window.extend(batch)
+            cursor = data.get("cursor")
+            if not cursor or not batch:
+                break
+
+        if not window:
+            break  # nothing left before `until`
+
+        new = [p for p in window if p.get("uri") not in seen]
+        seen.update(p.get("uri") for p in new)
+        collected.extend(new)
+
+        times = [t for t in map(_sort_time, window) if not pd.isna(t)]
+        if not times:
+            print("  ⚠ Could not read post timestamps; stopping early.")
+            break
+        # Step 1 ms past the oldest post so posts sharing its timestamp are not
+        # skipped (duplicates are dropped above). If nothing new came back,
+        # step back 1 ms so the loop always makes progress.
+        next_until = min(times) + step
+        until = next_until if (new and next_until < until) else until - step
+
+        if verbose:
+            print(f"  {len(collected):>7} posts so far — now searching before {_iso_ms(until)}")
+
+    if verbose:
+        print(f"  Done — {len(collected)} posts collected for {day} ({tz}).")
+    return pd.DataFrame([_normalise_post(p) for p in collected])
+
+
 def get_replies(post: str, depth: int = 3, verbose: bool = True) -> pd.DataFrame:
     """
     Fetch replies to a post (and replies-to-replies up to `depth` levels).
@@ -296,6 +400,11 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sort",   default="latest", choices=["latest", "top"])
     s.add_argument("--since",  default=None, help="ISO-8601 start date")
     s.add_argument("--until",  default=None, help="ISO-8601 end date")
+    s.add_argument("--day",    default=None,
+                   help="Collect every matching post on this day (YYYY-MM-DD); "
+                        "ignores --limit, --sort, --since and --until")
+    s.add_argument("--tz",     default="UTC",
+                   help="Time zone defining the --day window, e.g. America/New_York (default UTC)")
     s.add_argument("--lang",   default=None)
     s.add_argument("--author", default=None)
     s.add_argument("--out",    default="bluesky_search.csv")
@@ -323,7 +432,17 @@ def main() -> None:
     else:
         print("ℹ No credentials — replies and quotes will work; search will return 403.")
 
-    if args.mode == "search":
+    if args.mode == "search" and args.day:
+        if args.since or args.until:
+            raise SystemExit("--day cannot be combined with --since / --until.")
+        df = search_day(
+            query=args.query,
+            day=args.day,
+            tz=args.tz,
+            lang=args.lang,
+            author=args.author,
+        )
+    elif args.mode == "search":
         df = search_posts(
             query=args.query,
             limit=args.limit,

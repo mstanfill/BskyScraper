@@ -3,6 +3,7 @@
 Collect public Bluesky posts using the [AT Protocol API](https://public.api.bsky.app). Supports three collection modes:
 
 - **Keyword search** — full-text search with sorting, date filtering, and pagination
+- **Full-day search** — every post matching a search on one calendar day, however many there are
 - **Replies** — flatten all replies to a given post up to a chosen depth
 - **Quote posts** — collect every post that quote-embeds a given post
 
@@ -54,6 +55,14 @@ python bluesky_scraper.py replies "https://bsky.app/profile/handle.bsky.social/p
 python bluesky_scraper.py quotes "https://bsky.app/profile/handle.bsky.social/post/ABC123" --limit 100 --out quotes.json
 ```
 
+**Every matching post on one day:**
+```bash
+python bluesky_scraper.py search '"fan studies"' --day 2024-03-15 --out fan_studies_2024-03-15.csv
+python bluesky_scraper.py search '"fan studies"' --day 2024-03-15 --tz America/New_York --lang en --out fs.csv
+```
+
+A single search can only page so deep, so `--day` walks backwards through the day: it fetches the newest posts, then searches again before the oldest post it received, until it reaches midnight. Duplicates are removed. `--day` ignores `--limit` and `--sort` and can't be combined with `--since` / `--until`. The day runs midnight to midnight in UTC unless you pass `--tz`.
+
 ### Query syntax (search)
 
 | Syntax | Example |
@@ -64,16 +73,20 @@ python bluesky_scraper.py quotes "https://bsky.app/profile/handle.bsky.social/po
 | Hashtag | `#bluesky` |
 | Language filter | pass `--lang en` |
 | Date range | pass `--since` / `--until` (ISO-8601) |
+| One full day | pass `--day YYYY-MM-DD` (optionally `--tz`) |
 
 ### As a Python library
 
 ```python
-from bluesky_scraper import authenticate, search_posts, get_replies, get_quotes
+from bluesky_scraper import authenticate, search_posts, search_day, get_replies, get_quotes
 
 authenticate("yourhandle.bsky.social", "your-app-password")
 
 # Search
 df = search_posts("fandom studies", limit=500, sort="latest")
+
+# Every matching post on one day
+df = search_day('"fan studies"', "2024-03-15", tz="America/New_York")
 
 # Replies
 df = get_replies("https://bsky.app/profile/handle.bsky.social/post/ABC123", depth=2)
