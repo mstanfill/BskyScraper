@@ -4,6 +4,7 @@ Collect public Bluesky posts using the [AT Protocol API](https://public.api.bsky
 
 - **Keyword search** — full-text search with sorting, date filtering, and pagination
 - **Full-day search** — every post matching a search on one calendar day, however many there are
+- **Multi-day search** — every matching post over days or weeks, saved day by day and resumable
 - **Replies** — flatten all replies to a given post up to a chosen depth
 - **Quote posts** — collect every post that quote-embeds a given post
 
@@ -63,6 +64,20 @@ python bluesky_scraper.py search '"fan studies"' --day 2024-03-15 --tz America/N
 
 A single search can only page so deep, so `--day` walks backwards through the day: it fetches the newest posts, then searches again before the oldest post it received, until it reaches midnight. Duplicates are removed. `--day` ignores `--limit` and `--sort` and can't be combined with `--since` / `--until`. The day runs midnight to midnight in UTC unless you pass `--tz`.
 
+**Every matching post over many days or weeks:**
+```bash
+python bluesky_scraper.py search '"fan studies"' --start 2024-03-01 --end 2024-04-30 --out-dir fs_days --out fs_all.csv
+```
+
+This runs the full-day collection for each day from `--start` to `--end` (both included), saving each finished day as `fs_days/YYYY-MM-DD.csv`. When it's done, it writes everything combined (duplicates removed) to `--out` and lists any days with unusually few posts. It's designed for long runs of tens or hundreds of thousands of posts:
+
+- **Resumable.** Days that already have a file are skipped. If a run stops partway, run the same command again and it picks up at the first unfinished day. To redo a day, delete its file.
+- **Stays logged in.** Bluesky logins expire after a couple of hours; the scraper renews them automatically instead of logging in again.
+- **Respects rate limits.** It waits as long as Bluesky asks, retries server and network errors, and pauses `--delay` seconds (default 0.2) before each request.
+- **One search per folder.** The query and filters are recorded in `--out-dir/_search.json`. Reusing a folder for a different search is refused rather than mixing results.
+
+`--out-dir` defaults to `bluesky_<start>_<end>`. `--tz` sets which time zone's midnight starts each day.
+
 ### Query syntax (search)
 
 | Syntax | Example |
@@ -74,11 +89,12 @@ A single search can only page so deep, so `--day` walks backwards through the da
 | Language filter | pass `--lang en` |
 | Date range | pass `--since` / `--until` (ISO-8601) |
 | One full day | pass `--day YYYY-MM-DD` (optionally `--tz`) |
+| Many days | pass `--start YYYY-MM-DD --end YYYY-MM-DD` (optionally `--out-dir`, `--tz`, `--delay`) |
 
 ### As a Python library
 
 ```python
-from bluesky_scraper import authenticate, search_posts, search_day, get_replies, get_quotes
+from bluesky_scraper import authenticate, search_posts, search_day, search_range, get_replies, get_quotes
 
 authenticate("yourhandle.bsky.social", "your-app-password")
 
@@ -87,6 +103,9 @@ df = search_posts("fandom studies", limit=500, sort="latest")
 
 # Every matching post on one day
 df = search_day('"fan studies"', "2024-03-15", tz="America/New_York")
+
+# Every matching post over many days (one file per day in out_dir; rerun to resume)
+df = search_range('"fan studies"', "2024-03-01", "2024-04-30", out_dir="fs_days")
 
 # Replies
 df = get_replies("https://bsky.app/profile/handle.bsky.social/post/ABC123", depth=2)
@@ -130,7 +149,8 @@ df.to_json("results.json", orient="records", indent=2, force_ascii=False)
 
 ## Rate limits & ethics
 
-- The scraper respects `Retry-After` headers on 429 responses.
+- The scraper waits out 429 responses for as long as Bluesky asks (`Retry-After` / `ratelimit-reset`), retries server errors, and renews expired logins.
+- Search only returns what Bluesky's search index holds: deleted posts, posts from deleted or suspended accounts, and some moderated content won't appear.
 - Collect only what you need. Be a good citizen of the AT Protocol network.
 - Data collected is public, but consider your IRB/ethics requirements before publishing datasets containing usernames or post content.
 
