@@ -12,6 +12,20 @@ Results are returned as a pandas DataFrame and exported to CSV or JSON.
 
 ---
 
+## No command line? Use it in your browser
+
+**[mstanfill.github.io/BskyScraper](https://mstanfill.github.io/BskyScraper/)** does all of the above from a web page: sign in with an app password, fill in a form, and download a CSV or JSON file. Nothing to install, and it runs entirely in your browser: your sign-in and data go straight to Bluesky, with no server in between.
+
+- **Search posts**: up to a set number, or every post between two dates. Date-range collections are saved in the browser day by day, so you can stop, close the tab, and resume later by running the same search.
+- **Replies** and **quotes** of a post, from its link.
+- **Combine files**: join CSVs from the page or folders of day files from the Python script into one file, removing duplicates.
+
+Files from the page have the same columns as the script's, so you can mix them. The page's CSVs start with a byte-order mark so Excel shows emoji and accents correctly; read them in pandas with `encoding="utf-8-sig"` (the script's `combine` command already does).
+
+The page lives in [`docs/`](docs/). It's plain HTML and JavaScript with no build step. To run it locally, serve the folder (`python -m http.server -d docs`) and open http://localhost:8000. Tests for its collection logic: `node --test docs/tests/scraper.test.mjs`.
+
+---
+
 ## Requirements
 
 ```
