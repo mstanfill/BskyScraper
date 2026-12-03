@@ -12,6 +12,7 @@ Three collection modes
 - search_posts   : full-text search with sorting and pagination
 - search_day     : every post matching a search on one calendar day
 - search_range   : every matching post over many days, saved day by day (resumable)
+- combine_days   : compile saved day files from one or more folders into one file
 - get_replies    : flatten all replies to a given post up to a chosen depth
 - get_quotes     : collect every post that quote-embeds a given post
 
@@ -27,6 +28,9 @@ Usage examples
 
     # Every matching post over many days; one file per day in --out-dir, resumable
     python bluesky_scraper.py search "fan studies" --start 2024-03-01 --end 2024-04-30 --out-dir fs_days --out fs_all.csv
+
+    # Compile saved day files from one or more folders into one file
+    python bluesky_scraper.py combine fs_days older_fs_days --out fs_all.csv
 
     # Replies
     python bluesky_scraper.py replies "https://bsky.app/profile/handle.bsky.social/post/ABC123" --depth 3 --out replies.csv
@@ -485,19 +489,83 @@ def search_range(
     finally:
         REQUEST_DELAY = previous_delay
 
-    frames = [_read_day_file(os.path.join(out_dir, f"{d}.csv")) for d in days]
-    combined = pd.concat(frames, ignore_index=True).drop_duplicates("uri", ignore_index=True)
+    # Combine every day saved in this folder, including earlier runs over
+    # other dates, so repeated runs build one growing dataset.
+    combined = combine_days(out_dir, verbose=False)
 
     if verbose:
         per_day = pd.Series(counts)
         median = per_day.median()
-        print(f"\n✓ {len(combined)} posts over {len(days)} days "
+        print(f"\n✓ {sum(counts.values())} posts over {len(days)} days this run "
               f"(per day: min {per_day.min()}, median {median:.0f}, max {per_day.max()})")
         low = per_day[per_day < 0.1 * median] if median else per_day.iloc[0:0]
         if len(low):
             print("  Days with under 10% of the median — worth checking:")
             for d, n in low.items():
                 print(f"    {d}: {n} posts")
+        earlier = [n for n in os.listdir(out_dir)
+                   if _DAY_FILE.match(n) and n[:-4] not in set(days)]
+        if earlier:
+            print(f"  With {len(earlier)} more day(s) from earlier runs in {out_dir}/, "
+                  f"the combined result has {len(combined)} posts.")
+    return combined
+
+
+_DAY_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.csv$")
+
+
+def combine_days(folders, out: Optional[str] = None, verbose: bool = True) -> pd.DataFrame:
+    """
+    Combine every saved day file (YYYY-MM-DD.csv) from one or more
+    search_range folders into a single DataFrame, oldest day first, with
+    duplicate posts removed. Use it to compile several runs that went
+    farther and farther back, whichever folders they were saved in.
+
+    Parameters
+    ----------
+    folders : A folder path, or a list of folder paths.
+    out     : Optional file to save the result to (.csv or .json).
+
+    Prints the date span covered and any days missing inside it. Warns if
+    the folders were collected with different searches.
+    """
+    if isinstance(folders, str):
+        folders = [folders]
+    files, searches = [], {}
+    for folder in folders:
+        if not os.path.isdir(folder):
+            raise FileNotFoundError(f"No such folder: {folder}")
+        for name in os.listdir(folder):
+            m = _DAY_FILE.match(name)
+            if m:
+                files.append((m.group(1), os.path.join(folder, name)))
+        settings_path = os.path.join(folder, "_search.json")
+        if os.path.exists(settings_path):
+            with open(settings_path) as f:
+                searches[folder] = json.load(f)
+    if not files:
+        raise FileNotFoundError(f"No YYYY-MM-DD.csv day files found in: {', '.join(folders)}")
+
+    if len({json.dumps(s, sort_keys=True) for s in searches.values()}) > 1:
+        print("⚠ These folders were collected with different searches:")
+        for folder, s in searches.items():
+            print(f"    {folder}: {s}")
+
+    files.sort()
+    combined = pd.concat([_read_day_file(path) for _, path in files], ignore_index=True)
+    combined = combined.reindex(columns=COLUMNS).drop_duplicates("uri", ignore_index=True)
+
+    if verbose:
+        days = sorted({d for d, _ in files})
+        span = pd.date_range(days[0], days[-1], freq="D").strftime("%Y-%m-%d")
+        missing = [d for d in span if d not in set(days)]
+        print(f"✓ Combined {len(combined)} posts from {len(days)} days "
+              f"({days[0]} to {days[-1]}) in {len(folders)} folder(s)")
+        if missing:
+            shown = ", ".join(missing[:10]) + (f" … and {len(missing) - 10} more" if len(missing) > 10 else "")
+            print(f"  ⚠ {len(missing)} day(s) in that span have no file: {shown}")
+    if out:
+        save(combined, out)
     return combined
 
 
@@ -611,11 +679,20 @@ def _build_parser() -> argparse.ArgumentParser:
     q.add_argument("--limit", type=int, default=100)
     q.add_argument("--out",   default="bluesky_quotes.csv")
 
+    # combine
+    c = sub.add_parser("combine", help="Compile saved day files from one or more folders into one file")
+    c.add_argument("folders", nargs="+", help="Folders of YYYY-MM-DD.csv files from --start/--end runs")
+    c.add_argument("--out",   default="bluesky_combined.csv")
+
     return p
 
 
 def main() -> None:
     args = _build_parser().parse_args()
+
+    if args.mode == "combine":
+        combine_days(args.folders, out=args.out)
+        return
 
     if args.handle and args.password:
         authenticate(args.handle, args.password)

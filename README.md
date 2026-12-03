@@ -78,6 +78,14 @@ This runs the full-day collection for each day from `--start` to `--end` (both i
 
 `--out-dir` defaults to `bluesky_<start>_<end>`. `--tz` sets which time zone's midnight starts each day.
 
+**Collecting in several runs** (for example, going farther back each time): give every run the same `--out-dir`. Each run's `--out` file then holds every day saved in that folder so far, not just that run's dates.
+
+**Combining folders you already have:** if earlier runs went to different folders, compile them all into one file:
+```bash
+python bluesky_scraper.py combine bluesky_2024-03-01_2024-03-31 bluesky_2024-02-01_2024-02-29 --out fs_all.csv
+```
+This reads every `YYYY-MM-DD.csv` in the folders, sorts oldest first, removes duplicate posts, reports the date span and any days missing inside it, and warns if the folders came from different searches. It needs no login.
+
 ### Query syntax (search)
 
 | Syntax | Example |
@@ -94,7 +102,7 @@ This runs the full-day collection for each day from `--start` to `--end` (both i
 ### As a Python library
 
 ```python
-from bluesky_scraper import authenticate, search_posts, search_day, search_range, get_replies, get_quotes
+from bluesky_scraper import authenticate, search_posts, search_day, search_range, combine_days, get_replies, get_quotes
 
 authenticate("yourhandle.bsky.social", "your-app-password")
 
@@ -106,6 +114,9 @@ df = search_day('"fan studies"', "2024-03-15", tz="America/New_York")
 
 # Every matching post over many days (one file per day in out_dir; rerun to resume)
 df = search_range('"fan studies"', "2024-03-01", "2024-04-30", out_dir="fs_days")
+
+# Compile day files from several runs/folders into one file
+df = combine_days(["fs_days", "fs_days_older"], out="fs_all.csv")
 
 # Replies
 df = get_replies("https://bsky.app/profile/handle.bsky.social/post/ABC123", depth=2)
