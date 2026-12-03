@@ -1,5 +1,5 @@
 /**
- * BskyTAGS — recurring Bluesky collection in Google Sheets
+ * Bluesky Archiving Google Sheet — recurring Bluesky collection in Google Sheets
  * =========================================================
  * A Google Apps Script port of mstanfill/BskyScraper (bluesky_scraper.py),
  * packaged the way TAGS (Martin Hawksey's Twitter Archiving Google Sheet) works:
@@ -10,7 +10,7 @@
  *   Dashboard        – posts per day chart, languages
  *   Log              – one row per collection run (useful for documenting gaps)
  *
- * Menu: BskyTAGS > Setup Bluesky access / Run now! / Update archive every hour …
+ * Menu: Bluesky Archiving Google Sheet > Setup Bluesky access / Run now! / Update archive every hour …
  *
  * Collection modes (same as the Python scraper):
  *   search  – app.bsky.feed.searchPosts   (requires a Bluesky login / app password)
@@ -23,7 +23,8 @@
  * License: MIT (as the original scraper).
  */
 
-const BSKYTAGS_VERSION = '1.0.0';
+const APP_NAME = 'Bluesky Archiving Google Sheet';
+const APP_VERSION = '1.0.0';
 
 // ── base URLs (as in bluesky_scraper.py) ─────────────────────────────────────
 const PUBLIC_API = 'https://public.api.bsky.app';
@@ -77,7 +78,7 @@ const MAX_RUNTIME_MS = 4.5 * 60 * 1000; // stay well under Apps Script's 6-minut
 
 function onOpen() {
   const ui = SpreadsheetApp.getUi();
-  ui.createMenu('BskyTAGS')
+  ui.createMenu(APP_NAME)
     .addItem('Setup Bluesky access', 'setupAccess')
     .addItem('Run now!', 'runNow')
     .addSubMenu(ui.createMenu('Update archive automatically')
@@ -234,7 +235,7 @@ function xrpcGet_(endpoint, params, forcePublic) {
     if (code === 401 || code === 403) {
       throw new Error(code + ' on ' + endpoint + '. ' +
         (endpoint === 'app.bsky.feed.searchPosts'
-          ? 'Search requires a login: run BskyTAGS > Setup Bluesky access.'
+          ? 'Search requires a login: run Bluesky Archiving Google Sheet > Setup Bluesky access.'
           : body.slice(0, 200)));
     }
     if (code >= 500 && attempt < retries - 1) {
@@ -384,7 +385,7 @@ function asCell_(v) {
 
 function searchPosts_(cfg, seen, startedAt) {
   if (!getSession_(false)) {
-    throw new Error('Search mode needs a login: run BskyTAGS > Setup Bluesky access.');
+    throw new Error('Search mode needs a login: run Bluesky Archiving Google Sheet > Setup Bluesky access.');
   }
   const collected = [];
   let cursor = null, newCount = 0;
@@ -460,10 +461,10 @@ function getFollowerCounts_(dids) {
 /** Menu: one-off collection. */
 function runNow() {
   const ss = SpreadsheetApp.getActive();
-  ss.toast('Collecting from Bluesky…', 'BskyTAGS', 30);
+  ss.toast('Collecting from Bluesky…', APP_NAME, 30);
   const res = collect_();
-  ss.toast(res.message, 'BskyTAGS', 10);
-  if (res.error) SpreadsheetApp.getUi().alert('BskyTAGS: ' + res.message);
+  ss.toast(res.message, APP_NAME, 10);
+  if (res.error) SpreadsheetApp.getUi().alert(APP_NAME + ': ' + res.message);
 }
 
 /** Called by the time-driven trigger. */
@@ -610,7 +611,7 @@ function schedule_(configure, label) {
   configure(ScriptApp.newTrigger('scheduledRun').timeBased()).create();
   writeSetting_(LABEL.SCHEDULE, label);
   SpreadsheetApp.getUi().alert('Archive will update: ' + label.toLowerCase() + '.\n\n' +
-    'Runs use your stored Bluesky credentials. Use BskyTAGS > Stop updating archive to stop.');
+    'Runs use your stored Bluesky credentials. Use Bluesky Archiving Google Sheet > Stop updating archive to stop.');
 }
 
 function stopSchedule() {
@@ -649,14 +650,14 @@ function setupSheets(silent) {
 function buildSettings_(ss) {
   const sh = ss.insertSheet(SHEET.SETTINGS, 0);
   const rows = [
-    ['BskyTAGS v' + BSKYTAGS_VERSION, '', ''],
+    [APP_NAME + ' v' + APP_VERSION, '', ''],
     ['Bluesky archiving in Google Sheets. Based on mstanfill/BskyScraper, modelled on TAGS by Martin Hawksey.', '', ''],
     ['', '', ''],
     ['With this spreadsheet you can automatically pull Bluesky posts (search results, replies to a post, or quote posts) into this sheet, adding only new posts each run.', '', ''],
     ['Instructions:', '', ''],
-    ['1. Run BskyTAGS > Setup Bluesky access (needed for search mode; use an app password). This is stored privately for your Google account.', '', ''],
+    ['1. Run Bluesky Archiving Google Sheet > Setup Bluesky access (needed for search mode; use an app password). This is stored privately for your Google account.', '', ''],
     ['2. Choose a mode and enter a query or post URL below.', '', ''],
-    ['3. BskyTAGS > Run now! for a one-off collection, or BskyTAGS > Update archive automatically to keep collecting.', '', ''],
+    ['3. Bluesky Archiving Google Sheet > Run now! for a one-off collection, or Bluesky Archiving Google Sheet > Update archive automatically to keep collecting.', '', ''],
     ['', '', ''],
     ['Settings:', '', ''],
     [LABEL.MODE, 'search', '<- search | replies | quotes'],
