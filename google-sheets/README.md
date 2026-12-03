@@ -15,7 +15,7 @@ happens, and it keeps archiving new posts as they appear, for days, weeks or mon
 - **Runs on its own.** The schedule runs on Google's servers, so your computer doesn't need to be
   on and nothing needs restarting.
 - **Stays clear of rate limits.** Each run asks only for posts newer than the ones already in
-  the Archive and stops paging as soon as it reaches them. Collection is spread over many small
+  the Archive and stops paging as soon as it reaches them (with the default `latest` sort). Collection is spread over many small
   runs instead of one large burst, so each run makes only a few requests. Logins are reused and
   renewed rather than repeated (Bluesky limits logins much more strictly than searches), and if
   Bluesky does ask it to slow down, it waits and retries.
