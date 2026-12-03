@@ -7,6 +7,25 @@ summary/dashboard sheets, and a menu to run once or on a timer.
 
 Everything is in one file, [`Code.gs`](Code.gs).
 
+## When to use it
+
+BskyTAGS is built for **prospective, real-time collection**: start it before or as a conversation
+happens, and it keeps archiving new posts as they appear, for days, weeks or months.
+
+- **Runs on its own.** The schedule runs on Google's servers, so your computer doesn't need to be
+  on and nothing needs restarting.
+- **Stays clear of rate limits.** Each run asks only for posts newer than the ones already in
+  the Archive and stops paging as soon as it reaches them. Collection is spread over many small
+  runs instead of one large burst, so each run makes only a few requests. Logins are reused and
+  renewed rather than repeated (Bluesky limits logins much more strictly than searches), and if
+  Bluesky does ask it to slow down, it waits and retries.
+- **Leaves a record.** The Log sheet shows every run, so gaps or errors in a long collection are
+  documented.
+
+It is **not** the right tool for filling in a past date range completely: each run is capped, and
+Bluesky's search only pages so far back. For historical collection, use the Python scraper's
+`--start` / `--end` or the [browser version](https://mstanfill.github.io/BskyScraper/).
+
 ## Install (about 3 minutes)
 
 1. Create a new Google Sheet.
@@ -63,9 +82,10 @@ long-running collection are documented.
   (the script stops paging at ~4.5 min and picks up on the next run).
 - A Google Sheet holds 10 million cells, roughly 400,000 posts at 24 columns. For bigger
   collections, export the Archive to CSV periodically or use the [Python scraper](../README.md).
-- It collects going forward from when you start. To fill in a past date range completely, use the
-  Python scraper's `--start` / `--end` or the [browser version](https://mstanfill.github.io/BskyScraper/).
+- It collects going forward from when you start (see [When to use it](#when-to-use-it)).
 - If the Log shows runs hitting the per-run cap, schedule more frequent runs so nothing slips past.
+  Choose a schedule where one interval's new posts fit comfortably under "Max new posts per run":
+  for example, every 15 minutes for a busy hashtag during a live event, daily for a quiet query.
 
 ## Ethics
 
