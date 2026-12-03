@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bluesky Scraper</title>
+  <meta name="description" content="Collect public Bluesky posts into a spreadsheet, right in your browser.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦋</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="page-header">
+  <div class="wrap">
+    <h1>Bluesky Scraper</h1>
+    <p class="lede">Collect public Bluesky posts into a spreadsheet (CSV) or JSON file. Nothing to install: it all runs in this browser tab.</p>
+    <p class="privacy">🔒 Your sign-in and your data stay on this computer. This page talks straight to Bluesky, with no server in between.</p>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <noscript><p class="notice error">This page needs JavaScript turned on.</p></noscript>
+
+  <!-- ── 1. sign in ─────────────────────────────────────────────── -->
+  <section class="card" id="signin-card" aria-labelledby="signin-title">
+    <h2 id="signin-title"><span class="step">1</span> Sign in to Bluesky</h2>
+    <p class="hint">Searching needs a Bluesky account. Collecting replies or quotes of a post doesn't, so you can skip this step for those.</p>
+
+    <form id="signin-form" class="signin-form" autocomplete="on">
+      <div class="field">
+        <label for="handle">Your handle</label>
+        <input id="handle" name="username" type="text" placeholder="yourname.bsky.social" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="app-password">App password</label>
+        <input id="app-password" name="password" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="current-password" required>
+      </div>
+      <div class="field field-button">
+        <button type="submit" class="primary" id="signin-button">Sign in</button>
+      </div>
+    </form>
+    <p class="hint">Use an <strong>app password</strong>, not your main password. Create one in Bluesky under
+      <a href="https://bsky.app/settings/app-passwords" target="_blank" rel="noopener">Settings → Privacy and security → App passwords</a>.
+      You can delete it there at any time. The password is kept only while this tab is open.</p>
+    <p id="password-warning" class="notice warn" hidden>That doesn't look like an app password (they look like <code>abcd-efgh-ijkl-mnop</code>). Using an app password keeps your main password safe.</p>
+
+    <div id="signed-in" class="signed-in" hidden>
+      <span>✓ Signed in as <strong id="signed-in-handle"></strong></span>
+      <button type="button" id="signout-button" class="link-button">Sign out</button>
+    </div>
+    <p id="signin-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <!-- ── 2. what to collect ─────────────────────────────────────── -->
+  <section class="card" aria-labelledby="collect-title">
+    <h2 id="collect-title"><span class="step">2</span> Choose what to collect</h2>
+
+    <div class="tabs" role="tablist" aria-label="Collection type">
+      <button role="tab" id="tab-search" aria-controls="panel-search" aria-selected="true">Search posts</button>
+      <button role="tab" id="tab-replies" aria-controls="panel-replies" aria-selected="false" tabindex="-1">Replies to a post</button>
+      <button role="tab" id="tab-quotes" aria-controls="panel-quotes" aria-selected="false" tabindex="-1">Quotes of a post</button>
+      <button role="tab" id="tab-combine" aria-controls="panel-combine" aria-selected="false" tabindex="-1">Combine files</button>
+    </div>
+
+    <!-- search -->
+    <form id="panel-search" role="tabpanel" aria-labelledby="tab-search" class="panel">
+      <div class="field">
+        <label for="query">Search for</label>
+        <input id="query" type="text" placeholder='e.g. "fan studies" or #bookbluesky' required spellcheck="false">
+        <details class="help">
+          <summary>Search tips</summary>
+          <table>
+            <tr><th>To find</th><th>Type</th></tr>
+            <tr><td>An exact phrase</td><td><code>"climate tech"</code></td></tr>
+            <tr><td>Posts with both words, not a third</td><td><code>solar AND wind NOT fossil</code></td></tr>
+            <tr><td>Posts by one account</td><td><code>from:jack.bsky.social</code> (or use “Only posts by” below)</td></tr>
+            <tr><td>A hashtag</td><td><code>#bluesky</code></td></tr>
+          </table>
+          <p>Search only finds what Bluesky's search index holds: deleted posts, posts from deleted or suspended accounts, and some moderated posts won't appear.</p>
+        </details>
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="lang">Language <span class="optional">(optional)</span></label>
+          <input id="lang" type="text" list="lang-list" placeholder="any language" autocapitalize="off" spellcheck="false">
+          <datalist id="lang-list">
+            <option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
+            <option value="fr">French</option><option value="de">German</option><option value="ja">Japanese</option>
+            <option value="ko">Korean</option><option value="zh">Chinese</option><option value="it">Italian</option>
+            <option value="nl">Dutch</option><option value="sv">Swedish</option><option value="pl">Polish</option>
+            <option value="tr">Turkish</option><option value="uk">Ukrainian</option><option value="ru">Russian</option>
+            <option value="ar">Arabic</option><option value="hi">Hindi</option><option value="id">Indonesian</option>
+          </datalist>
+          <p class="hint">A two-letter code such as <code>en</code>.</p>
+        </div>
+        <div class="field">
+          <label for="author">Only posts by <span class="optional">(optional)</span></label>
+          <input id="author" type="text" placeholder="handle.bsky.social" autocapitalize="off" spellcheck="false">
+        </div>
+      </div>
+
+      <fieldset class="field">
+        <legend>How many posts</legend>
+        <label class="choice">
+          <input type="radio" name="search-mode" value="limit" checked>
+          <span><strong>Up to a set number</strong>: quick, good for a first look.</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="search-mode" value="range">
+          <span><strong>Every post between two dates</strong>: as many as there are. Saved day by day, so you can stop and pick up again later.</span>
+        </label>
+      </fieldset>
+
+      <div id="limit-options" class="sub-options">
+        <div class="row">
+          <div class="field">
+            <label for="limit">Number of posts</label>
+            <input id="limit" type="number" min="1" max="100000" step="1" value="100" required>
+          </div>
+          <div class="field">
+            <label for="sort">Order</label>
+            <select id="sort">
+              <option value="latest">Newest first</option>
+              <option value="top">Most popular first</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="since">From <span class="optional">(optional)</span></label>
+            <input id="since" type="date">
+          </div>
+          <div class="field">
+            <label for="until">To <span class="optional">(optional, included)</span></label>
+            <input id="until" type="date">
+          </div>
+        </div>
+      </div>
+
+      <div id="range-options" class="sub-options" hidden>
+        <div class="row">
+          <div class="field">
+            <label for="range-start">First day</label>
+            <input id="range-start" type="date">
+          </div>
+          <div class="field">
+            <label for="range-end">Last day <span class="optional">(included)</span></label>
+            <input id="range-end" type="date">
+          </div>
+        </div>
+        <p class="hint">For a single day, pick the same date twice. Big collections can take hours: keep this tab open and the computer awake. If it stops, run the same search again and it carries on from the first unfinished day. Finished days are listed under <a href="#saved-title">Saved collections</a>.</p>
+      </div>
+
+      <details class="help advanced">
+        <summary>More options</summary>
+        <div class="row">
+          <div class="field">
+            <label for="tz">Days start at midnight in</label>
+            <select id="tz"></select>
+            <p class="hint">Decides where each day (and the From / To dates) starts and ends.</p>
+          </div>
+          <div class="field" id="delay-field">
+            <label for="delay">Pause between requests (seconds)</label>
+            <input id="delay" type="number" min="0" max="10" step="0.1" value="0.2">
+            <p class="hint">For “every post between two dates”. A small pause keeps you well under Bluesky's limits.</p>
+          </div>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button type="submit" class="primary big">Start collecting</button>
+      </div>
+    </form>
+
+    <!-- replies -->
+    <form id="panel-replies" role="tabpanel" aria-labelledby="tab-replies" class="panel" hidden>
+      <div class="field">
+        <label for="replies-post">Link to the post</label>
+        <input id="replies-post" type="url" placeholder="https://bsky.app/profile/someone.bsky.social/post/3k…" required spellcheck="false">
+        <p class="hint">In Bluesky, open the post's ··· menu and choose “Copy link to post”.</p>
+      </div>
+      <div class="field narrow">
+        <label for="replies-depth">How deep</label>
+        <select id="replies-depth">
+          <option value="1">Direct replies only</option>
+          <option value="3" selected>Replies, and replies to them (3 levels)</option>
+          <option value="10">Whole conversation (10 levels)</option>
+          <option value="100">Everything (100 levels)</option>
+        </select>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary big">Collect replies</button>
+      </div>
+    </form>
+
+    <!-- quotes -->
+    <form id="panel-quotes" role="tabpanel" aria-labelledby="tab-quotes" class="panel" hidden>
+      <div class="field">
+        <label for="quotes-post">Link to the post</label>
+        <input id="quotes-post" type="url" placeholder="https://bsky.app/profile/someone.bsky.social/post/3k…" required spellcheck="false">
+        <p class="hint">In Bluesky, open the post's ··· menu and choose “Copy link to post”.</p>
+      </div>
+      <div class="field narrow">
+        <label for="quotes-limit">Up to this many quote posts</label>
+        <input id="quotes-limit" type="number" min="1" max="100000" value="1000" required>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary big">Collect quotes</button>
+      </div>
+    </form>
+
+    <!-- combine -->
+    <form id="panel-combine" role="tabpanel" aria-labelledby="tab-combine" class="panel" hidden>
+      <p>Join CSV files of posts into one file, removing posts that appear more than once. Use it for files you downloaded from this page or for folders of day files (<code>2024-03-15.csv</code>…) made by the Python script. No sign-in needed, and the files aren't uploaded anywhere.</p>
+      <div class="file-buttons">
+        <label class="button">Add CSV files…<input id="combine-files" type="file" accept=".csv,text/csv" multiple hidden></label>
+        <label class="button">Add a folder…<input id="combine-folder" type="file" webkitdirectory multiple hidden></label>
+        <button type="button" id="combine-clear" class="link-button" hidden>Remove all</button>
+      </div>
+      <ul id="combine-list" class="file-list"></ul>
+      <div class="actions">
+        <button type="submit" class="primary big" id="combine-button" disabled>Combine files</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ── 3. progress ────────────────────────────────────────────── -->
+  <section class="card" id="progress-card" aria-labelledby="progress-title" hidden>
+    <h2 id="progress-title"><span class="step">3</span> Collecting</h2>
+    <p id="progress-status" class="progress-status" role="status" aria-live="polite"></p>
+    <progress id="progress-bar" max="1"></progress>
+    <p id="progress-detail" class="hint"></p>
+    <div class="actions">
+      <button type="button" id="stop-button" class="danger">Stop</button>
+    </div>
+    <details class="log-wrap">
+      <summary>Details</summary>
+      <ol id="log" class="log"></ol>
+    </details>
+  </section>
+
+  <!-- ── 4. results ─────────────────────────────────────────────── -->
+  <section class="card" id="results-card" aria-labelledby="results-title" hidden>
+    <h2 id="results-title"><span class="step">4</span> Download your posts</h2>
+    <div id="results-summary"></div>
+    <div class="download-row">
+      <div class="field">
+        <label for="filename">File name</label>
+        <input id="filename" type="text" spellcheck="false">
+      </div>
+      <button type="button" class="primary" id="download-csv">Download CSV</button>
+      <button type="button" id="download-json">Download JSON</button>
+    </div>
+    <p class="hint">CSV opens in Excel, Google Sheets, Numbers, or Python (pandas). The columns are described <a href="#columns-title">below</a>.</p>
+    <div id="preview"></div>
+  </section>
+
+  <!-- ── saved collections ──────────────────────────────────────── -->
+  <section class="card" aria-labelledby="saved-title">
+    <h2 id="saved-title">Saved collections</h2>
+    <p class="hint">“Every post between two dates” searches are saved in this browser, one day at a time. To add more days, run the same search again with other dates. Clearing your browser's site data deletes them, so download what you need.</p>
+    <div id="collections"></div>
+  </section>
+
+  <!-- ── reference ──────────────────────────────────────────────── -->
+  <section class="card reference" aria-labelledby="columns-title">
+    <h2 id="columns-title">What's in the file</h2>
+    <p>One row per post. The columns match the Python script's, so files from either can be combined.</p>
+    <table>
+      <tr><th>Column</th><th>What it holds</th></tr>
+      <tr><td><code>uri</code></td><td>The post's permanent ID (AT Protocol URI)</td></tr>
+      <tr><td><code>cid</code></td><td>Content ID of this version of the post</td></tr>
+      <tr><td><code>web_url</code></td><td>Link to the post on bsky.app</td></tr>
+      <tr><td><code>author_did</code></td><td>The author's permanent ID</td></tr>
+      <tr><td><code>author_handle</code></td><td>The author's handle</td></tr>
+      <tr><td><code>author_display_name</code></td><td>The author's display name</td></tr>
+      <tr><td><code>text</code></td><td>The post's text</td></tr>
+      <tr><td><code>created_at</code></td><td>When the post says it was written (UTC)</td></tr>
+      <tr><td><code>indexed_at</code></td><td>When Bluesky received it (UTC)</td></tr>
+      <tr><td><code>like_count</code>, <code>repost_count</code>, <code>reply_count</code>, <code>quote_count</code></td><td>Counts at the time you collected</td></tr>
+      <tr><td><code>langs</code></td><td>Languages the author tagged, comma-separated</td></tr>
+    </table>
+    <h3>Using the data responsibly</h3>
+    <p>These posts are public, but they're still people's words. Collect only what you need, and check your ethics or IRB requirements before sharing a dataset that includes usernames or post text.</p>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <p>Uses Bluesky's public <a href="https://docs.bsky.app/" target="_blank" rel="noopener">AT Protocol API</a>. Prefer the command line or Python? See the <a href="https://github.com/mstanfill/BskyScraper" target="_blank" rel="noopener">Python version on GitHub</a>.</p>
+</footer>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

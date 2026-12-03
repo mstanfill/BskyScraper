@@ -448,7 +448,8 @@ _COUNT_COLUMNS = ["like_count", "repost_count", "reply_count", "quote_count"]
 
 def _read_day_file(path: str) -> pd.DataFrame:
     """Read a saved day file back with the same column types search_day produces."""
-    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    # utf-8-sig also reads files saved by the web version, which start with a BOM for Excel.
+    df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     for col in _COUNT_COLUMNS:
         if col in df:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
