@@ -26,6 +26,17 @@ The page lives in [`docs/`](docs/). It's plain HTML and JavaScript with no build
 
 ---
 
+## Keep collecting in a Google Sheet
+
+**[BskyTAGS](google-sheets/)** runs the same collection modes inside a Google Sheet, on a timer, in the style of [TAGS](http://tags.hawksey.info). It is the best option for **collecting prospectively, in real time**: start it before or as a conversation unfolds, and every scheduled run adds only new posts to an archive sheet, with summary and dashboard sheets and a log of each run.
+
+- **Runs unattended** on Google's servers, so your computer doesn't need to be on.
+- **Avoids rate limits**: each run requests only posts newer than the archive and stops as soon as it reaches them (with the default `latest` sort), so collection is spread over many small runs instead of one large burst. Logins are reused rather than repeated.
+
+For complete *past* date ranges, use the script or the browser page instead. Setup takes about three minutes: paste [`google-sheets/Code.gs`](google-sheets/Code.gs) into a sheet's Apps Script editor. See the [BskyTAGS README](google-sheets/README.md).
+
+---
+
 ## Requirements
 
 ```
