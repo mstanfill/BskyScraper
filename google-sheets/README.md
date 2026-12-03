@@ -1,4 +1,4 @@
-# BskyTAGS
+# Bluesky Archiving Google Sheet
 
 A recurring Bluesky collection tool that lives in a Google Sheet. It ports the
 [Python scraper](../README.md) in this repository to Google Apps Script and packages it the way
@@ -9,7 +9,7 @@ Everything is in one file, [`Code.gs`](Code.gs).
 
 ## When to use it
 
-BskyTAGS is built for **prospective, real-time collection**: start it before or as a conversation
+The Bluesky Archiving Google Sheet is built for **prospective, real-time collection**: start it before or as a conversation
 happens, and it keeps archiving new posts as they appear, for days, weeks or months.
 
 - **Runs on its own.** The schedule runs on Google's servers, so your computer doesn't need to be
@@ -31,16 +31,16 @@ Bluesky's search only pages so far back. For historical collection, use the Pyth
 1. Create a new Google Sheet.
 2. **Extensions > Apps Script**. Delete the starter code and paste in all of [`Code.gs`](Code.gs)
    (open it on GitHub and use the **Copy raw file** button). Save.
-3. Back in the sheet, reload the page. A **BskyTAGS** menu appears (the sheets build themselves
-   on first open; if not, use **BskyTAGS > Build / repair sheets**). Google will ask you to
+3. Back in the sheet, reload the page. A **Bluesky Archiving Google Sheet** menu appears (the sheets build themselves
+   on first open; if not, use **Bluesky Archiving Google Sheet > Build / repair sheets**). Google will ask you to
    authorise the script the first time you use a menu item.
-4. **BskyTAGS > Setup Bluesky access**: enter your handle and an
+4. **Bluesky Archiving Google Sheet > Setup Bluesky access**: enter your handle and an
    [app password](https://bsky.app/settings/app-passwords) (never your main password).
    Only needed for *search* mode. Credentials are stored in your private Apps Script user
    properties, so people you share the sheet with cannot see them.
 5. On **Readme/Settings**, choose a mode and enter a query or post URL.
-6. **BskyTAGS > Run now!** for a one-off collection, or
-   **BskyTAGS > Update archive automatically** (every 15 min / hour / 6 hours / day).
+6. **Bluesky Archiving Google Sheet > Run now!** for a one-off collection, or
+   **Bluesky Archiving Google Sheet > Update archive automatically** (every 15 min / hour / 6 hours / day).
 
 One sheet = one collection. For another query, use **File > Make a copy**, then run Setup and
 the schedule again in the copy (credentials and triggers don't copy over).
