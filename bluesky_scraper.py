@@ -65,6 +65,7 @@ SESSION.headers.update({"Accept": "application/json"})
 AUTHED = False
 REFRESH_JWT = ""      # used to renew the login during long runs
 REQUEST_DELAY = 0.0   # seconds to wait before each request (search_range sets this)
+REQUEST_COUNT = 0     # requests sent so far (for progress reports)
 
 
 # ── authentication ────────────────────────────────────────────────────────────
@@ -161,16 +162,19 @@ def _get(endpoint: str, params: dict, retries: int = 5, force_public: bool = Fal
     else:
         base = PUBLIC_PDS
     url = f"{base}/xrpc/{endpoint}"
+    global REQUEST_COUNT
     failures, refreshed = 0, False
     while True:
         if REQUEST_DELAY:
             time.sleep(REQUEST_DELAY)
+        REQUEST_COUNT += 1
         try:
             r = SESSION.get(url, params=params, timeout=30)
-        except requests.RequestException:
+        except requests.RequestException as e:
             failures += 1
             if failures >= retries:
                 raise
+            print(f"  Network problem ({type(e).__name__}) — retrying in {2 ** failures}s…")
             time.sleep(2 ** failures)
             continue
         if r.status_code == 429:
@@ -191,6 +195,7 @@ def _get(endpoint: str, params: dict, retries: int = 5, force_public: bool = Fal
             failures += 1
             if failures >= retries:
                 r.raise_for_status()
+            print(f"  Bluesky server error {r.status_code} — retrying in {2 ** failures}s…")
             time.sleep(2 ** failures)
             continue
         r.raise_for_status()
@@ -296,16 +301,31 @@ def _iso_ms(ts: pd.Timestamp) -> str:
     return ts.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def _sort_time(post: dict) -> pd.Timestamp:
-    """
-    The timestamp Bluesky search sorts and filters on: the earlier of the
-    post's createdAt and indexedAt. Returns NaT if neither can be parsed.
-    """
+def _post_times(post: dict) -> dict:
+    """A post's candidate sort timestamps: createdAt, indexedAt and the earlier of the two."""
     record = post.get("record") or {}
-    times = [pd.to_datetime(t, utc=True, errors="coerce")
-             for t in (record.get("createdAt"), post.get("indexedAt")) if t]
-    times = [t for t in times if not pd.isna(t)]
-    return min(times) if times else pd.NaT
+    created = pd.to_datetime(record.get("createdAt"), utc=True, errors="coerce") if record.get("createdAt") else pd.NaT
+    indexed = pd.to_datetime(post.get("indexedAt"), utc=True, errors="coerce") if post.get("indexedAt") else pd.NaT
+    both = [t for t in (created, indexed) if not pd.isna(t)]
+    return {"created": created, "indexed": indexed, "min": min(both) if both else pd.NaT}
+
+
+def _sort_key(times: list) -> str:
+    """
+    Work out which timestamp the search results are ordered by, by checking
+    which one runs newest-to-oldest down the list. Posts imported with old
+    createdAt dates, or with clocks set wrong, make the choice matter.
+    """
+    best, best_score = "min", -1.0
+    for key in ("min", "indexed", "created"):          # ties go to the first
+        vals = [t[key] for t in times if not pd.isna(t[key])]
+        pairs = len(vals) - 1
+        if pairs < 1:
+            continue
+        score = sum(a >= b for a, b in zip(vals, vals[1:])) / pairs
+        if score > best_score:
+            best, best_score = key, score
+    return best
 
 
 def search_day(
@@ -326,6 +346,9 @@ def search_day(
     `until` set just past the oldest post received, until the start of the
     day is reached. Duplicates are removed by URI.
 
+    Stops with an error (rather than running on silently) if the API returns
+    posts outside the requested day, or if the walk stops making progress.
+
     Parameters
     ----------
     query  : Search string (same syntax as search_posts).
@@ -337,15 +360,18 @@ def search_day(
     chunk  : Posts to page through before narrowing the window (default 2000).
     """
     start = pd.Timestamp(day).tz_localize(tz)
-    until = start + pd.DateOffset(days=1)
+    end = start + pd.DateOffset(days=1)
+    until = end
     step = pd.Timedelta(milliseconds=1)
     collected, seen = [], set()
+    stalled = 0
+    first_request, started = REQUEST_COUNT, time.time()
 
     if verbose:
-        print(f"  Collecting {query!r} from {_iso_ms(start)} to {_iso_ms(until)}")
+        print(f"  {day}: searching {query!r} from {_iso_ms(start)} to {_iso_ms(end)}")
 
     while until > start:
-        window, cursor = [], None
+        window, cursor, finished = [], None, False
         while len(window) < chunk:
             params = {"q": query, "sort": "latest", "limit": 100,
                       "since": _iso_ms(start), "until": _iso_ms(until)}
@@ -364,30 +390,51 @@ def search_day(
             window.extend(batch)
             cursor = data.get("cursor")
             if not cursor or not batch:
+                # A first page that isn't full and has no next page holds
+                # everything left in the day. (A paging limit can't be the
+                # cause that early, so this is safe to trust.)
+                finished = bool(batch) and not cursor and len(window) < params["limit"]
                 break
 
         if not window:
-            break  # nothing left before `until`
+            break
 
         new = [p for p in window if p.get("uri") not in seen]
         seen.update(p.get("uri") for p in new)
         collected.extend(new)
 
-        times = [t for t in map(_sort_time, window) if not pd.isna(t)]
-        if not times:
-            print("  ⚠ Could not read post timestamps; stopping early.")
-            break
+        times = [_post_times(p) for p in window]
+        key = _sort_key(times)
+        in_range = [t[key] for t in times if not pd.isna(t[key]) and start <= t[key] < until]
+        if finished and in_range:
+            break  # the rest of the day came back in one page
+        if not in_range and not any(
+            start <= t[k] < until for t in times for k in ("created", "indexed") if not pd.isna(t[k])
+        ):
+            sample = ", ".join(sorted({_iso_ms(t["min"]) for t in times[:3] if not pd.isna(t["min"])}))
+            raise RuntimeError(
+                f"Bluesky returned posts outside {_iso_ms(start)} – {_iso_ms(until)} "
+                f"(e.g. {sample}), so the date filter isn't being applied. Stopping rather than "
+                "collecting the wrong dates."
+            )
         # Step 1 ms past the oldest post so posts sharing its timestamp are not
-        # skipped (duplicates are dropped above). If nothing new came back,
-        # step back 1 ms so the loop always makes progress.
-        next_until = min(times) + step
-        until = next_until if (new and next_until < until) else until - step
+        # skipped (duplicates are dropped above). If that wouldn't move the
+        # window back, step back 1 ms so the loop always makes progress.
+        next_until = (min(in_range) + step) if in_range else until - step
+        until = next_until if next_until < until else until - step
 
+        stalled = 0 if new else stalled + 1
+        if stalled >= 20:
+            raise RuntimeError(
+                f"No new posts in the last 20 searches for {day} (stuck near {_iso_ms(until)}). "
+                "Stopping rather than looping; the saved days are kept."
+            )
         if verbose:
-            print(f"  {len(collected):>7} posts so far — now searching before {_iso_ms(until)}")
+            print(f"    {day}: {len(collected)} posts so far, now before {until.tz_convert(tz).strftime('%H:%M:%S')}")
 
     if verbose:
-        print(f"  Done — {len(collected)} posts collected for {day} ({tz}).")
+        print(f"  {day}: done, {len(collected)} posts "
+              f"({REQUEST_COUNT - first_request} requests, {time.time() - started:.0f}s)")
     return pd.DataFrame([_normalise_post(p) for p in collected])
 
 
@@ -468,7 +515,7 @@ def search_range(
                 continue
             for attempt in range(3):
                 try:
-                    df = search_day(query, day, tz=tz, lang=lang, author=author, verbose=False)
+                    df = search_day(query, day, tz=tz, lang=lang, author=author, verbose=verbose)
                     break
                 except requests.RequestException as e:
                     if attempt == 2:
