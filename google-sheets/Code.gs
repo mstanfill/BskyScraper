@@ -24,7 +24,7 @@
  */
 
 const APP_NAME = 'Bluesky Archiving Google Sheet';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 // ── base URLs (as in bluesky_scraper.py) ─────────────────────────────────────
 const PUBLIC_API = 'https://public.api.bsky.app';
@@ -68,6 +68,10 @@ const LABEL = {
   LAST_RES:  'Last run result',
   SCHEDULE:  'Schedule',
 };
+
+const HEADER_BG = '#e8eef7';
+const DATE_FORMAT = 'yyyy-mm-dd hh:mm:ss';
+const CHART_TITLE = 'Posts per day';
 
 const MAX_RUNTIME_MS = 4.5 * 60 * 1000; // stay well under Apps Script's 6-minute limit
 
@@ -517,7 +521,10 @@ function collect_() {
     rows.sort((a, b) => dateVal_(b[created]) - dateVal_(a[created]));
     if (rows.length) {
       archive.insertRowsAfter(1, rows.length);
-      archive.getRange(2, 1, rows.length, HEADERS.length).setValues(rows);
+      // inserted rows inherit the header's bold/background, so reset them
+      archive.getRange(2, 1, rows.length, HEADERS.length)
+        .setFontWeight('normal').setBackground(null).setValues(rows);
+      formatArchiveDates_(archive, rows.length);
     }
     added = rows.length;
     message = 'Added ' + added + ' new post' + (added === 1 ? '' : 's') +
@@ -591,9 +598,11 @@ function writeSetting_(label, value) {
 function logRun_(when, cfg, fetched, added, message, ms) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
   sh.insertRowsAfter(1, 1);
-  sh.getRange(2, 1, 1, 7).setValues([[
+  // the inserted row inherits the header's bold/background, so reset it
+  sh.getRange(2, 1, 1, 7).setFontWeight('normal').setBackground(null).setValues([[
     when, cfg.mode || '', asCell_(cfg.query || ''), fetched, added, Math.round(ms / 1000), asCell_(message),
   ]]);
+  sh.getRange(2, 1).setNumberFormat(DATE_FORMAT);
 }
 
 
@@ -633,18 +642,67 @@ function deleteTriggers_() {
 // Building the sheets
 // ═════════════════════════════════════════════════════════════════════════════
 
-/** Creates any missing sheets. Never overwrites existing settings or data. */
+/**
+ * Creates any missing sheets, then refreshes the formulas, chart and row formatting
+ * if anything was created, the script was updated, or the user asked for a repair.
+ * Never overwrites existing settings or data.
+ */
 function setupSheets(silent) {
   const ss = SpreadsheetApp.getActive();
-  if (!ss.getSheetByName(SHEET.SETTINGS)) buildSettings_(ss);
-  if (!ss.getSheetByName(SHEET.ARCHIVE))  buildArchive_(ss);
-  if (!ss.getSheetByName(SHEET.SUMMARY))  buildSummary_(ss);
-  if (!ss.getSheetByName(SHEET.DASHBOARD)) buildDashboard_(ss);
-  if (!ss.getSheetByName(SHEET.LOG))      buildLog_(ss);
+  let created = false;
+  [
+    [SHEET.SETTINGS, buildSettings_], [SHEET.ARCHIVE, buildArchive_], [SHEET.SUMMARY, buildSummary_],
+    [SHEET.DASHBOARD, buildDashboard_], [SHEET.LOG, buildLog_],
+  ].forEach(([name, build]) => {
+    if (!ss.getSheetByName(name)) { build(ss); created = true; }
+  });
   // remove the default empty "Sheet1" if it is still there and blank
   const blank = ss.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(blank);
   if (silent !== true) ss.setActiveSheet(ss.getSheetByName(SHEET.SETTINGS));
+
+  const props = PropertiesService.getDocumentProperties();
+  if (created || silent !== true || props.getProperty('SHEETS_VERSION') !== APP_VERSION) {
+    refreshSheets_(ss);
+    props.setProperty('SHEETS_VERSION', APP_VERSION);
+  }
+}
+
+/** (Re)writes everything derived from the Archive. Run only once all sheets exist. */
+function refreshSheets_(ss) {
+  const settings = ss.getSheetByName(SHEET.SETTINGS);
+  const title = settings.getRange('A1');
+  if (String(title.getValue()).indexOf(APP_NAME + ' v') === 0) title.setValue(APP_NAME + ' v' + APP_VERSION);
+  writeStatsFormulas_();
+  writeSummaryFormulas_(ss.getSheetByName(SHEET.SUMMARY));
+  writeDashboard_(ss.getSheetByName(SHEET.DASHBOARD));
+
+  const archive = ss.getSheetByName(SHEET.ARCHIVE);
+  clearHeaderFormatting_(archive, HEADERS.length);
+  formatArchiveDates_(archive, archive.getMaxRows() - 1);
+  const log = ss.getSheetByName(SHEET.LOG);
+  clearHeaderFormatting_(log, 7);
+  log.getRange('A2:A').setNumberFormat(DATE_FORMAT);
+}
+
+/** Undo header bold/background on data rows, leaving any other highlight colours alone. */
+function clearHeaderFormatting_(sh, numCols) {
+  const last = sh.getLastRow();
+  if (last < 2) return;
+  sh.getRange(2, 1, last - 1, numCols).setFontWeight('normal');
+  const chunk = 5000;
+  for (let row = 2; row <= last; row += chunk) {
+    const range = sh.getRange(row, 1, Math.min(chunk, last - row + 1), numCols);
+    const bgs = range.getBackgrounds();
+    if (bgs.some(r => r.indexOf(HEADER_BG) !== -1)) {
+      range.setBackgrounds(bgs.map(r => r.map(c => c === HEADER_BG ? null : c)));
+    }
+  }
+}
+
+function formatArchiveDates_(archive, numRows) {
+  ['created_at', 'indexed_at', 'collected_at'].forEach(h =>
+    archive.getRange(2, HEADERS.indexOf(h) + 1, numRows, 1).setNumberFormat(DATE_FORMAT));
 }
 
 function buildSettings_(ss) {
@@ -672,10 +730,10 @@ function buildSettings_(ss) {
     [LABEL.FOLLOWERS, 0, '<- if the query is being spammed, exclude authors with fewer followers than this (adds profile lookups; fills author_followers)'],
     ['', '', ''],
     ['Stats:', '', ''],
-    ['Posts in archive', '=COUNTA(Archive!A2:A)', ''],
-    ['Unique authors', '=COUNTUNIQUE(Archive!D2:D)', ''],
-    ['First post', '=IF(COUNT(Archive!H2:H),MIN(Archive!H2:H),"")', ''],
-    ['Last post', '=IF(COUNT(Archive!H2:H),MAX(Archive!H2:H),"")', ''],
+    ['Posts in archive', '', ''],
+    ['Unique authors', '', ''],
+    ['First post', '', ''],
+    ['Last post', '', ''],
     [LABEL.LAST_RUN, '', ''],
     [LABEL.LAST_RES, '', ''],
     [LABEL.SCHEDULE, 'Off', ''],
@@ -705,70 +763,88 @@ function buildSettings_(ss) {
   [LABEL.QUERY, LABEL.SINCE, LABEL.UNTIL, LABEL.LANG, LABEL.AUTHOR].forEach(l =>
     sh.getRange(rowOf(l), 2).setNumberFormat('@'));
   ['First post', 'Last post', LABEL.LAST_RUN].forEach(l =>
-    sh.getRange(rowOf(l), 2).setNumberFormat('yyyy-mm-dd hh:mm:ss').setHorizontalAlignment('left'));
+    sh.getRange(rowOf(l), 2).setNumberFormat(DATE_FORMAT).setHorizontalAlignment('left'));
   sh.getRange(rowOf(LABEL.LAST_RES), 2, 1, 2).merge().setWrap(true);
   sh.setFrozenRows(1);
+}
+
+// Formulas that read the Archive must start at row 1 (the header), not row 2. New posts
+// are inserted just above row 2, and Sheets would shift a reference like Archive!A2:X
+// down past them, leaving the formula looking at empty rows.
+function writeStatsFormulas_() {
+  writeSetting_('Posts in archive', '=COUNTA(Archive!A1:A)-1');
+  writeSetting_('Unique authors', '=COUNTUNIQUE(Archive!D1:D)-1');
+  writeSetting_('First post', '=IF(COUNT(Archive!H1:H),MIN(Archive!H1:H),"")');
+  writeSetting_('Last post', '=IF(COUNT(Archive!H1:H),MAX(Archive!H1:H),"")');
 }
 
 function buildArchive_(ss) {
   const sh = ss.insertSheet(SHEET.ARCHIVE);
   sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS])
-    .setFontWeight('bold').setBackground('#e8eef7');
+    .setFontWeight('bold').setBackground(HEADER_BG);
   sh.setFrozenRows(1);
-  const col = h => HEADERS.indexOf(h) + 1;
-  ['created_at', 'indexed_at', 'collected_at'].forEach(h =>
-    sh.getRange(2, col(h), sh.getMaxRows() - 1, 1).setNumberFormat('yyyy-mm-dd hh:mm:ss'));
-  sh.setColumnWidth(col('text'), 400);
-  sh.getRange(1, col('text'), sh.getMaxRows(), 1).setWrap(false);
+  const textCol = HEADERS.indexOf('text') + 1;
+  sh.setColumnWidth(textCol, 400);
+  sh.getRange(1, textCol, sh.getMaxRows(), 1).setWrap(false);
 }
 
 function buildSummary_(ss) {
   const sh = ss.insertSheet(SHEET.SUMMARY);
-  sh.getRange('A1').setValue('Top authors').setFontWeight('bold').setFontSize(12);
-  sh.getRange('A2').setFormula(
-    '=IFERROR(QUERY(Archive!A2:X,"select E, count(A), sum(J), sum(K) where A is not null ' +
-    'group by E order by count(A) desc limit 50 ' +
-    'label E \'author\', count(A) \'posts\', sum(J) \'likes\', sum(K) \'reposts\'",0),"No data yet")');
-
-  sh.getRange('F1').setValue('Top posts by likes').setFontWeight('bold').setFontSize(12);
-  sh.getRange('F2').setFormula(
-    '=IFERROR(QUERY(Archive!A2:X,"select E, G, J, K, M, C where A is not null ' +
-    'order by J desc limit 25 ' +
-    'label E \'author\', G \'text\', J \'likes\', K \'reposts\', M \'quotes\', C \'link\'",0),"No data yet")');
-
-  sh.getRange('M1').setValue('Top hashtags').setFontWeight('bold').setFontSize(12);
-  sh.getRange('M2').setFormula(
-    '=IFERROR(QUERY(FLATTEN(ARRAYFORMULA(IFERROR(SPLIT(Archive!R2:R,",")))),' +
-    '"select Col1, count(Col1) where Col1 is not null and Col1 <> \'\' ' +
-    'group by Col1 order by count(Col1) desc limit 50 ' +
-    'label Col1 \'hashtag\', count(Col1) \'posts\'",0),"No data yet")');
-
   sh.setColumnWidth(7, 420);
   sh.setFrozenRows(2);
 }
 
+function writeSummaryFormulas_(sh) {
+  sh.getRange('A1').setValue('Top authors').setFontWeight('bold').setFontSize(12);
+  sh.getRange('A2').setFormula(
+    '=IFERROR(QUERY(Archive!A1:X,"select E, count(A), sum(J), sum(K) where A is not null ' +
+    'group by E order by count(A) desc limit 50 ' +
+    'label E \'author\', count(A) \'posts\', sum(J) \'likes\', sum(K) \'reposts\'",1),"No data yet")');
+
+  sh.getRange('F1').setValue('Top posts by likes').setFontWeight('bold').setFontSize(12);
+  sh.getRange('F2').setFormula(
+    '=IFERROR(QUERY(Archive!A1:X,"select E, G, J, K, M, C where A is not null ' +
+    'order by J desc limit 25 ' +
+    'label E \'author\', G \'text\', J \'likes\', K \'reposts\', M \'quotes\', C \'link\'",1),"No data yet")');
+
+  sh.getRange('M1').setValue('Top hashtags').setFontWeight('bold').setFontSize(12);
+  sh.getRange('M2').setFormula(
+    '=IFERROR(QUERY(FLATTEN(ARRAYFORMULA(IFERROR(SPLIT(Archive!R1:R,",")))),' +
+    '"select Col1, count(Col1) where Col1 is not null and Col1 <> \'\' ' +
+    'group by Col1 order by count(Col1) desc limit 50 ' +
+    'label Col1 \'hashtag\', count(Col1) \'posts\'",1),"No data yet")');
+}
+
 function buildDashboard_(ss) {
-  const sh = ss.insertSheet(SHEET.DASHBOARD);
+  ss.insertSheet(SHEET.DASHBOARD);
+}
+
+function writeDashboard_(sh) {
   sh.getRange('A1').setValue('Posts per day').setFontWeight('bold').setFontSize(12);
   sh.getRange('A2').setFormula(
-    '=IFERROR(QUERY(Archive!A2:X,"select toDate(H), count(A) where A is not null and H is not null ' +
+    '=IFERROR(QUERY(Archive!A1:X,"select toDate(H), count(A) where A is not null and H is not null ' +
     'group by toDate(H) order by toDate(H) ' +
-    'label toDate(H) \'date\', count(A) \'posts\'",0),"No data yet")');
+    'label toDate(H) \'date\', count(A) \'posts\'",1),"No data yet")');
   sh.getRange('A3:A').setNumberFormat('yyyy-mm-dd');
 
   sh.getRange('M1').setValue('Languages').setFontWeight('bold').setFontSize(12);
   sh.getRange('M2').setFormula(
-    '=IFERROR(QUERY(FLATTEN(ARRAYFORMULA(IFERROR(SPLIT(Archive!N2:N,",")))),' +
+    '=IFERROR(QUERY(FLATTEN(ARRAYFORMULA(IFERROR(SPLIT(Archive!N1:N,",")))),' +
     '"select Col1, count(Col1) where Col1 is not null and Col1 <> \'\' ' +
     'group by Col1 order by count(Col1) desc limit 20 ' +
-    'label Col1 \'lang\', count(Col1) \'posts\'",0),"No data yet")');
+    'label Col1 \'lang\', count(Col1) \'posts\'",1),"No data yet")');
 
+  // replace only our own chart; leave any the user added
+  sh.getCharts().forEach(c => {
+    if (c.getOptions().get('title') === CHART_TITLE) sh.removeChart(c);
+  });
   const chart = sh.newChart()
     .setChartType(Charts.ChartType.COLUMN)
     .addRange(sh.getRange('A2:B1000'))
     .setNumHeaders(1)
     .setPosition(2, 4, 0, 0)
-    .setOption('title', 'Posts per day')
+    .setOption('title', CHART_TITLE)
+    .setOption('useFirstColumnAsDomain', true)
     .setOption('legend', { position: 'none' })
     .setOption('width', 620)
     .setOption('height', 340)
@@ -780,8 +856,7 @@ function buildLog_(ss) {
   const sh = ss.insertSheet(SHEET.LOG);
   sh.getRange(1, 1, 1, 7).setValues([[
     'run_at', 'mode', 'query', 'fetched', 'added', 'seconds', 'result',
-  ]]).setFontWeight('bold').setBackground('#e8eef7');
+  ]]).setFontWeight('bold').setBackground(HEADER_BG);
   sh.setFrozenRows(1);
-  sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
   sh.setColumnWidth(3, 260).setColumnWidth(7, 420);
 }

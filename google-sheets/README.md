@@ -45,6 +45,13 @@ Bluesky's search only pages so far back. For historical collection, use the Pyth
 One sheet = one collection. For another query, use **File > Make a copy**, then run Setup and
 the schedule again in the copy (credentials and triggers don't copy over).
 
+### Updating an existing sheet
+
+Open **Extensions > Apps Script**, replace all the code with the current [`Code.gs`](Code.gs), save,
+and reload the sheet. Then choose **Bluesky Archiving Google Sheet > Build / repair sheets**. This
+rewrites the Summary, Dashboard and stats formulas and resets bold text in the Archive and Log.
+Your settings, archived posts, log, credentials and schedule are kept.
+
 ## Modes
 
 | Mode    | Input                                                 | API endpoint                  | Login? |
